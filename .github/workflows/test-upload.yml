@@ -1,0 +1,20 @@
+name: Test upload
+on:
+  push:
+    paths: [.github/workflows/test-upload.yml]
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+        sudo apt-get update -q && sudo apt-get install -yq ffmpeg zip
+        ffmpeg -v error -f lavfi -i testsrc=size=640x360:rate=24:duration=6 -f lavfi -i sine=frequency=440:duration=6 -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart test-video.mp4
+        ffmpeg -v error -f lavfi -i testsrc=size=800x1200:rate=1:duration=3 page%d.png
+        zip test-manga.cbz page*.png
+        gh release create test1 test-video.mp4 --title "Test video" --notes "$(printf 'Type: movie\nEditor: CyberKom')"
+        gh release create test2 test-manga.cbz --title "Test manga" --notes "$(printf 'Type: manga\nEditor: CyberKom')"
