@@ -8,6 +8,7 @@
 # It also works with manga, movie and shows. Write it under a file, or as an
 # answer to one, to add that file too (Telegram lets a bot take up to 20 MB).
 # A photo becomes the cover. Without a file it shows as "coming soon".
+# Everything that is added is also posted in the channel.
 #
 # Only the owner of the channel in TELEGRAM_CHAT can use it. GitHub looks for
 # new messages about every 5 minutes, or right away with "Run workflow".
@@ -124,7 +125,13 @@ jobs:
                   name = (re.sub(r"[^A-Za-z0-9]+", ".", file[2]).strip(".") or "file") + "." + file[3]
                   gh(new + "/assets?" + urllib.parse.urlencode({"name": name, "label": file[2][:100]}), data, "POST", "uploads", "application/octet-stream")
               gh(new, {"draft": False, "make_latest": "false"}, "PATCH")
-              if file and file[3] in PLAYS:
+              ready = bool(file) and file[3] in PLAYS
+              try:
+                  tg("sendMessage", chat_id=CHAT, text=("New in " if ready else "Coming soon in ") + SHOWN[kind] + ": " + title +
+                     ("\n\nOpen heckyeakomimedia to " + ("read" if kind == "manga" else "watch") + " it." if ready else ""))
+              except urllib.error.URLError:
+                  print("The channel post did not work.")
+              if ready:
                   return "Added to " + SHOWN[kind] + ": " + title + "\n\nIt shows up in the app in about 10 minutes."
               return (note + "Added to " + SHOWN[kind] + " as coming soon: " + title +
                       "\n\nPut the video or pages here:\nhttps://github.com/" + REPO + "/releases/edit/" + tag)
