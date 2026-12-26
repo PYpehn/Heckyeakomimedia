@@ -1,0 +1,56 @@
+# Posts in Telegram when a new version of the app comes out.
+# It only looks at releases with a tag like app-11.1, so movies, shows, anime
+# and manga are not posted. It sends nothing about the people who use the app.
+#
+# Needs two repository secrets (Settings > Secrets and variables > Actions):
+#   TELEGRAM_BOT_TOKEN  the token from @BotFather
+#   TELEGRAM_CHAT       the channel, like @mychannel
+name: Telegram update post
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch: # the "Run workflow" button sends a test message
+
+permissions: {}
+
+jobs:
+  post:
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'app-') && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send the message
+        shell: python
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT }}
+          TAG: ${{ github.event.release.tag_name }}
+          NOTES: ${{ github.event.release.body }}
+          LINK: ${{ github.event.release.html_url }}
+        run: |
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          token, chat = os.environ["TOKEN"].strip(), os.environ["CHAT"].strip()
+          if not token or not chat:
+              sys.exit("Add the secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT first.")
+
+          tag = os.environ["TAG"]
+          if tag:
+              # The signature lines are for the app, not for people.
+              lines = [l for l in os.environ["NOTES"].splitlines() if "-signature:" not in l]
+              notes = "\n".join(lines).strip()[:3000]
+              parts = ["heckyeakomimedia " + tag[len("app-"):] + " is out!", notes,
+                       "Already have the app? Open it and press update now.",
+                       "New here? " + os.environ["LINK"]]
+          else:
+              parts = ["Test from heckyeakomimedia. New versions will be posted here."]
+
+          data = urllib.parse.urlencode({"chat_id": chat, "text": "\n\n".join(p for p in parts if p)}).encode()
+          try:
+              urllib.request.urlopen("https://api.telegram.org/bot" + token + "/sendMessage", data, timeout=30)
+          except urllib.error.HTTPError as e:
+              sys.exit("Telegram said no: " + json.load(e).get("description", str(e.code)))
+          except urllib.error.URLError:
+              sys.exit("Could not reach Telegram. Run it again.")
+          print("Posted in Telegram.")
