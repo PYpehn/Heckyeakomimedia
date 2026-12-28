@@ -10,8 +10,9 @@
 # A photo becomes the cover. Without a file it shows as "coming soon".
 # Everything that is added is also posted in the channel.
 #
-# Only the owner of the channel in TELEGRAM_CHAT can use it. GitHub looks for
-# new messages about every 5 minutes, or right away with "Run workflow".
+# Only the owner of the channel in TELEGRAM_CHAT can use it. The fast bot (see
+# telegram-bot.yml) starts this right away. Without it GitHub looks for new
+# messages every few hours, or right away with "Run workflow".
 # After 60 days without any change in the repository GitHub turns this off.
 name: Telegram add
 
@@ -19,12 +20,17 @@ on:
   schedule:
     - cron: "2-59/5 * * * *"
   workflow_dispatch:
+    inputs:
+      message:
+        description: Leave this empty. The bot fills it in.
+        type: string
 
 permissions:
   contents: write # to make releases
 
 concurrency:
-  group: telegram-add
+  # Each message from the fast bot has its own turn, so none is dropped.
+  group: ${{ inputs.message && format('telegram-add-{0}', github.run_id) || 'telegram-add' }}
 
 jobs:
   add:
@@ -136,31 +142,48 @@ jobs:
               return (note + "Added to " + SHOWN[kind] + " as coming soon: " + title +
                       "\n\nPut the video or pages here:\nhttps://github.com/" + REPO + "/releases/edit/" + tag)
 
+          def handle(u):
+              """Does one message. Returns False if it did not work."""
+              msg, works = u.get("message") or {}, True
+              if msg.get("chat", {}).get("type") != "private":
+                  return works
+              asks = (msg.get("text") or msg.get("caption") or "").lstrip().startswith("/")
+              if not asks and not file_of(msg, ""):
+                  return works
+              if not is_owner(msg["from"]["id"]):
+                  answer = "This bot posts new versions of heckyeakomimedia. Only its owner can add things."
+              else:
+                  try:
+                      answer = add(msg, u["update_id"])
+                  except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+                      works = False
+                      print("One message did not work:", type(e).__name__, getattr(e, "code", ""))
+                      answer = "That didn't work. Try it again in a few minutes."
+              try:
+                  tg("sendMessage", chat_id=msg["chat"]["id"], text=answer, disable_web_page_preview="true")
+              except urllib.error.HTTPError:
+                  pass  # the bot was blocked
+              return works
+
+          # From the fast bot. It is read from the file, so it is not in the public log.
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+              sent = (json.load(f).get("inputs") or {}).get("message")
+          if sent:
+              sys.exit(0 if handle(json.loads(sent)) else 1)
+
           offset, seen, failed = 0, 0, False
           while seen < 200:
-              news = tg("getUpdates", offset=offset, limit=50, timeout=0, allowed_updates='["message"]')
+              try:
+                  news = tg("getUpdates", offset=offset, limit=50, timeout=0, allowed_updates='["message"]')
+              except urllib.error.HTTPError as e:
+                  if e.code != 409:
+                      raise
+                  print("The fast bot reads the messages now.")
+                  break
               if not news:
                   break
               for u in news:
                   offset, seen = u["update_id"] + 1, seen + 1
-                  msg = u.get("message") or {}
-                  if msg.get("chat", {}).get("type") != "private":
-                      continue
-                  asks = (msg.get("text") or msg.get("caption") or "").lstrip().startswith("/")
-                  if not asks and not file_of(msg, ""):
-                      continue
-                  if not is_owner(msg["from"]["id"]):
-                      answer = "This bot posts new versions of heckyeakomimedia. Only its owner can add things."
-                  else:
-                      try:
-                          answer = add(msg, u["update_id"])
-                      except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
-                          failed = True
-                          print("One message did not work:", type(e).__name__, getattr(e, "code", ""))
-                          answer = "That didn't work. Try it again in a few minutes."
-                  try:
-                      tg("sendMessage", chat_id=msg["chat"]["id"], text=answer, disable_web_page_preview="true")
-                  except urllib.error.HTTPError:
-                      pass  # the bot was blocked
+                  failed = not handle(u) or failed
           print("Messages:", seen)
           sys.exit(1 if failed else 0)
