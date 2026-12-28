@@ -1,0 +1,120 @@
+# Puts the fast bot on Telegram's own computers (Telegram Serverless). It hears
+# /add right away and starts "Telegram add", which does the work.
+# Run this once, and again after changing the bot or one of its tokens.
+#
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   TGCLOUD_TOKEN     @BotFather > your bot > Serverless > CLI Access
+#   BOT_GITHUB_TOKEN  a GitHub token for only this repository, with only
+#                     "Actions: read and write"
+#   TELEGRAM_CHAT     the channel, like @mychannel
+name: Telegram bot
+
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write the bot
+        run: |
+          mkdir -p bot/tgcloud/handlers bot/tgcloud/lib
+          cd bot
+          echo '{ "private": true }' > package.json
+          echo '{}' > tgcloud.jsonc
+          cat > tgcloud/handlers/message.js <<'JS'
+          import { api, fetch } from 'sdk';
+          import { channel, repo, token } from '../lib/settings.js';
+
+          const HELP = `Send me this to add something to the app:
+
+          /add anime My title
+
+          It also works with manga, movie and shows. Put it under a file, or answer a file with it, to add the file too (up to 20 MB). A photo becomes the cover.`;
+
+          // Only what is needed to add it.
+          const file = (f) => f && { file_id: f.file_id, file_size: f.file_size ?? 0, file_name: f.file_name ?? '' };
+          const files = (m) => ({
+            photo: m.photo?.length ? [file(m.photo[m.photo.length - 1])] : undefined,
+            document: file(m.document),
+            video: file(m.video),
+          });
+
+          async function isOwner(user) {
+            try {
+              return (await api.getChatMember({ chat_id: channel, user_id: user })).status === 'creator';
+            } catch (e) {
+              if (e.code !== 400) throw e;
+              return false;
+            }
+          }
+
+          export default async function (message, ctx) {
+            if (message.chat.type !== 'private') return;
+            const text = (message.text ?? message.caption ?? '').trim();
+            const has = Boolean(message.photo || message.document || message.video);
+            if (!text.startsWith('/') && !has) return;
+            const say = (words) => api.sendMessage({ chat_id: message.chat.id, text: words });
+
+            if (!(await isOwner(message.from.id))) {
+              return say('This bot posts new versions of heckyeakomimedia. Only its owner can add things.');
+            }
+            if (!/^\/add/i.test(text) || /^\/add(@\w+)?$/i.test(text)) return say(HELP);
+
+            const sent = {
+              update_id: ctx.update.update_id,
+              message: {
+                chat: { id: message.chat.id, type: 'private' },
+                from: { id: message.from.id },
+                text: text.slice(0, 4000),
+                ...files(message),
+                reply_to_message: message.reply_to_message ? files(message.reply_to_message) : undefined,
+              },
+            };
+            const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/telegram-add.yml/dispatches`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/vnd.github+json',
+                'Content-Type': 'application/json',
+                'User-Agent': 'heckyeakomimedia-bot',
+              },
+              body: JSON.stringify({ ref: 'main', inputs: { message: JSON.stringify(sent) } }),
+            });
+            if (res.ok) return say('Got it! Adding it now. This takes about 30 seconds.');
+            return say(res.status === 401
+              ? "My GitHub token is too old or wrong. Make a new one and run \"Telegram bot\" again."
+              : `GitHub said no (${res.status}). Try it again in a few minutes.`);
+          }
+          JS
+
+      - name: Get Telegram's tool
+        run: cd bot && npm install --ignore-scripts --no-audit --no-fund @tgcloud/cli@0.3.0
+
+      - name: Put it on Telegram
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+          BOT_GITHUB_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          for name in TGCLOUD_TOKEN BOT_GITHUB_TOKEN CHAT; do
+            if [ -z "${!name}" ]; then echo "The secret for $name is missing."; exit 1; fi
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"ref":"main"}' \
+            -H "Authorization: Bearer $BOT_GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$REPO/actions/workflows/telegram-add.yml/dispatches")
+          case "$code" in
+            2*) echo "The GitHub token works." ;;
+            *) echo "The GitHub token does not work ($code). It needs this repository and Actions: read and write."; exit 1 ;;
+          esac
+          cd bot
+          node -e '
+            const e = process.env, s = (v) => JSON.stringify(v.trim());
+            require("fs").writeFileSync("tgcloud/lib/settings.js",
+              `export const channel = ${s(e.CHAT)};\nexport const repo = ${s(e.REPO)};\nexport const token = ${s(e.BOT_GITHUB_TOKEN)};\n`);
+          '
+          npx tgcloud push --force
+          npx tgcloud webhook sync
